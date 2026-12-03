@@ -277,6 +277,12 @@ export function budgetYearTabs(dbYears, today = new Date()) {
   return [...years].sort((a, b) => a - b);
 }
 
+// The reset button is only for a year with no audit rows and a previous year
+// that actually has lines. A null count means we could not check, so refuse.
+export function budgetYearSetupAllowed(auditCount, priorLineCount) {
+  return auditCount === 0 && Number(priorLineCount) > 0;
+}
+
 // Latest year strictly before targetYear, or null when nothing earlier exists.
 export function latestPriorBudgetYear(dbYears, targetYear) {
   let best = null;

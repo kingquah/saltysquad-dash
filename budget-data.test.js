@@ -4,6 +4,7 @@ import {
   BUDGET_MONTHS,
   BUDGET_STRUCTURE,
   budgetYearTabs,
+  budgetYearSetupAllowed,
   latestPriorBudgetYear,
   copyBudgetLinesWithBlankActuals,
   templateBudgetLines,
@@ -15,6 +16,14 @@ test("year tabs keep stored years and add the next calendar year", () => {
   assert.deepEqual(budgetYearTabs([2026, 2025, 2026], today), [2025, 2026, 2027]);
   assert.deepEqual(budgetYearTabs(["2025", 2026, 2027], new Date(2027, 0, 1)), [2025, 2026, 2027, 2028]);
   assert.deepEqual(budgetYearTabs([], today), [2026, 2027]);
+});
+
+test("year setup is offered only with no audit history and a prior year that has lines", () => {
+  assert.equal(budgetYearSetupAllowed(0, 56), true);
+  assert.equal(budgetYearSetupAllowed(1, 56), false);
+  assert.equal(budgetYearSetupAllowed(0, 0), false);
+  assert.equal(budgetYearSetupAllowed(null, 56), false);
+  assert.equal(budgetYearSetupAllowed(0, null), false);
 });
 
 test("latest prior year skips the target year and anything after it", () => {

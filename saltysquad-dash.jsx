@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, Fragment } from "react";
 import { supabase } from "./supabase";
-import { BUDGET_MONTHS, BUDGET_LABELS, BUDGET_ADDABLE_SECTIONS, emptyActuals, computeBudgetRows, filterBudgetForStaff, salesClosedByBudgetMonth, budgetYearTabs, latestPriorBudgetYear, copyBudgetLinesWithBlankActuals, templateBudgetLines } from "./budget-data.js";
+import { BUDGET_MONTHS, BUDGET_LABELS, BUDGET_ADDABLE_SECTIONS, emptyActuals, computeBudgetRows, filterBudgetForStaff, salesClosedByBudgetMonth, budgetYearTabs, budgetYearSetupAllowed, latestPriorBudgetYear, copyBudgetLinesWithBlankActuals, templateBudgetLines } from "./budget-data.js";
 import { DEFAULT_ROCKS } from "./rocks-seed.js";
 import { TrafficBoardPage, LiveCashIndicator } from "./traffic-board.jsx";
 import { CommissionsPage } from "./commissions.jsx";
@@ -3638,40 +3638,84 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
       }
       return false;
     }
-    if (data) setAudit(prev => [...data, ...prev]);
+    if (data) {
+      setAudit(prev => [...data, ...prev]);
+      const n = data.filter(row => Number(row.year) === yearRef.current).length;
+      if (n) setYearAuditCount(count => (count ?? 0) + n);
+    }
     return true;
   }
 
+  async function readYearAuditCount(forYear) {
+    const res = await supabase.from("budget_audit").select("id", { count: "exact", head: true }).eq("year", forYear);
+    if (res.error || res.count == null) return null;
+    return res.count;
+  }
+
   // Replace this year with a blank-actuals copy of the previous calendar year.
-  // Deletes this year's lines and month checks first, then writes one audit row.
+  // The copy is one upsert, so a failed copy leaves the year as it was. Leftover
+  // lines and month checks are removed only after that upsert succeeds. A fresh
+  // audit count is required both before the confirm and again before the write.
   async function setupYearFromPrior() {
     if (settingUp || !isEditor) return;
-    const prior = year - 1;
+    const forYear = year;
+    const prior = forYear - 1;
     const flags = { includeHidden: hasHidden, includeCustom: hasCustom };
+
+    const before = await readYearAuditCount(forYear);
+    if (yearRef.current !== forYear) return;
+    if (before == null) { alert("Could not check edit history for " + forYear + ". Nothing was changed."); return; }
+    if (before > 0) {
+      setYearAuditCount(before);
+      alert(forYear + " has edit history, so it was not replaced.");
+      return;
+    }
+
     const { data: source, error: sourceErr } = await supabase.from("budget_lines").select("*").eq("year", prior);
     if (sourceErr) { alert("Could not read " + prior + ": " + sourceErr.message); return; }
     if (!source?.length) { alert(prior + " has no budget lines to copy."); return; }
-    const copied = copyBudgetLinesWithBlankActuals(source, year, flags);
-    const history = yearAuditCount > 0
-      ? `${year} already has ${yearAuditCount} recorded edit${yearAuditCount === 1 ? "" : "s"}. Continuing will DELETE every ${year} budget line and month check.\n\n`
-      : "";
+    if (yearRef.current !== forYear) return;
+    const copied = copyBudgetLinesWithBlankActuals(source, forYear, flags);
     const ok = window.confirm(
-      `Set up ${year} from ${prior}?\n\n${history}This deletes every ${year} budget line and month check, then copies ${copied.length} lines from ${prior}.\n\nMonthly budgets, names, sections, and hidden flags are copied. All actuals start blank. No months are checked. ${prior} is not changed.`
+      `Set up ${forYear} from ${prior}?\n\nThis replaces ${forYear} with ${copied.length} lines copied from ${prior}.\n\nMonthly budgets, names, sections, and hidden flags are copied. All actuals start blank. Month checks are cleared. ${prior} is not changed.`
     );
-    if (!ok || yearRef.current !== year) return;
-    setSettingUp(true);
-    const forYear = year;
-    const monthDel = await supabase.from("budget_month_status").delete().eq("year", forYear);
-    if (monthDel.error) { setSettingUp(false); alert("Could not clear month checks: " + monthDel.error.message); return; }
-    const lineDel = await supabase.from("budget_lines").delete().eq("year", forYear);
-    if (lineDel.error) { setSettingUp(false); alert("Could not clear " + forYear + " lines: " + lineDel.error.message); return; }
-    let inserted = await supabase.from("budget_lines").insert(copied);
-    if (inserted.error) inserted = await supabase.from("budget_lines").insert(copied);
-    if (inserted.error) {
-      setSettingUp(false);
-      alert("Copy failed after the old " + forYear + " lines were removed: " + inserted.error.message + "\n\nReload the page, or run sql/2027-reset-from-2026.sql for 2027.");
+    if (!ok || yearRef.current !== forYear) return;
+
+    const again = await readYearAuditCount(forYear);
+    if (yearRef.current !== forYear) return;
+    if (again == null) { alert("Could not recheck edit history for " + forYear + ". Nothing was changed."); return; }
+    if (again > 0) {
+      setYearAuditCount(again);
+      alert(forYear + " was edited while this was open, so it was not replaced.");
       return;
     }
+
+    setSettingUp(true);
+    let upserted = await supabase.from("budget_lines").upsert(copied, { onConflict: "year,line_key" });
+    if (upserted.error) upserted = await supabase.from("budget_lines").upsert(copied, { onConflict: "year,line_key" });
+    if (upserted.error) {
+      setSettingUp(false);
+      alert("Copy failed. " + forYear + " was not changed: " + upserted.error.message);
+      return;
+    }
+
+    const keys = copied.map(row => row.line_key);
+    const extraDel = keys.length
+      ? await supabase.from("budget_lines").delete().eq("year", forYear).notIn("line_key", keys)
+      : { error: null };
+    if (extraDel.error) {
+      setSettingUp(false);
+      alert("The " + prior + " lines were copied, but some old " + forYear + " lines could not be removed: " + extraDel.error.message + "\n\nClick the button again, or run sql/2027-reset-from-2026.sql.");
+      return;
+    }
+
+    const monthDel = await supabase.from("budget_month_status").delete().eq("year", forYear);
+    if (monthDel.error) {
+      setSettingUp(false);
+      alert("Lines were copied, but month checks could not be cleared: " + monthDel.error.message + "\n\nClick the button again to finish.");
+      return;
+    }
+
     await logAudit([mkAudit("__year__", "year_setup", String(prior), `${copied.length} lines copied, actuals blank`)]);
     setSettingUp(false);
     if (yearRef.current === forYear) await loadAll(forYear);
@@ -3804,7 +3848,7 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
   const yearTabs = budgetYearTabs(dbYears, now);
   // Only a year with no audit row offers the reset, so a live year such as 2026
   // cannot be replaced from the page. Repeating 2027 later is the SQL file.
-  const showSetupBanner = isEditor && yearAuditCount === 0 && priorLineCount > 0;
+  const showSetupBanner = isEditor && budgetYearSetupAllowed(yearAuditCount, priorLineCount);
   const setupLabel = `Set up ${year} from ${year - 1}`;
 
   return (

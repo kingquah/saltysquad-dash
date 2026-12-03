@@ -2,6 +2,8 @@
 --
 -- Alternative to Budget → 2027 → "Set up 2027 from 2026" in the app.
 -- The app does not run this file. Nothing here has been executed.
+-- The page copies lines in one upsert before it removes leftovers and month
+-- checks. This script does the whole reset in a single transaction.
 --
 -- What a successful run does:
 --   * Deletes 2027 rows from budget_lines and budget_month_status.
