@@ -1,8 +1,12 @@
 // ── BUDGET TRACKER — line-item structure + seed data ──────────────────────────
 // Mirrors the "SaltyORIGINS & Basics Budget 2026" sheet. Each input line has a
 // single MONTHLY BUDGETED target plus 12 monthly actuals. Subtotals/Net Profit
-// are computed live in the app. The app self-seeds these rows into Supabase the
-// first time an editor opens the page on an empty table.
+// are computed live in the app.
+//
+// Placeholder `actuals` below are the old sheet figures. They are NOT copied
+// when a new year is created. An empty year copies the latest prior year's
+// lines and monthly budgets with blank actuals, and falls back to this
+// structure (budgets only, actuals zero) when no prior year exists.
 
 export const BUDGET_MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 
@@ -256,6 +260,73 @@ export function computeBudgetRows(linesMap, salesByMonth, showArchived) {
     }
   }
   return out;
+}
+
+function isBudgetYear(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 2000 && n <= 2200;
+}
+
+// Distinct years that already have lines, plus this calendar year and the next
+// one, so the current year stays selectable and a new year does not disappear
+// from the tabs after 1 January.
+export function budgetYearTabs(dbYears, today = new Date()) {
+  const current = today.getFullYear();
+  const years = new Set([current, current + 1]);
+  for (const y of dbYears || []) if (isBudgetYear(y)) years.add(Number(y));
+  return [...years].sort((a, b) => a - b);
+}
+
+// Latest year strictly before targetYear, or null when nothing earlier exists.
+export function latestPriorBudgetYear(dbYears, targetYear) {
+  let best = null;
+  for (const y of dbYears || []) {
+    if (!isBudgetYear(y)) continue;
+    const n = Number(y);
+    if (n >= targetYear) continue;
+    if (best == null || n > best) best = n;
+  }
+  return best;
+}
+
+// Copy lines into targetYear. Keeps monthly budgets, hidden flags, custom
+// labels and sections. Actuals are always a fresh all-zero map — never the
+// source year's numbers and never the template placeholders.
+export function copyBudgetLinesWithBlankActuals(sourceLines, targetYear, { includeHidden = true, includeCustom = true } = {}) {
+  return (sourceLines || []).map(line => {
+    const row = {
+      year: targetYear,
+      line_key: line.line_key,
+      monthly_budget: Number(line.monthly_budget) || 0,
+      actuals: emptyActuals(),
+    };
+    if (includeHidden) row.hidden = !!line.hidden;
+    if (includeCustom) {
+      row.is_custom = !!line.is_custom;
+      row.label = line.label ?? null;
+      row.section = line.section ?? null;
+    }
+    return row;
+  });
+}
+
+// First-year fallback: template budgets only. Ignores BUDGET_STRUCTURE actuals.
+export function templateBudgetLines(targetYear, { includeHidden = true, includeCustom = true } = {}) {
+  return BUDGET_STRUCTURE.filter(row => row.kind === "input").map(row => {
+    const line = {
+      year: targetYear,
+      line_key: row.key,
+      monthly_budget: Number(row.budget) || 0,
+      actuals: emptyActuals(),
+    };
+    if (includeHidden) line.hidden = false;
+    if (includeCustom) {
+      line.is_custom = false;
+      line.label = null;
+      line.section = null;
+    }
+    return line;
+  });
 }
 
 export function filterBudgetForStaff(rows, visibility) {
