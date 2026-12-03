@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, Fragment } from "react";
 import { supabase } from "./supabase";
-import { BUDGET_STRUCTURE, BUDGET_MONTHS, BUDGET_INPUT_KEYS, BUDGET_LABELS, BUDGET_ADDABLE_SECTIONS, SECTION_TO_SUBTOTAL, emptyActuals, computeBudgetRows, filterBudgetForStaff, salesClosedByBudgetMonth } from "./budget-data.js";
+import { BUDGET_MONTHS, BUDGET_LABELS, BUDGET_ADDABLE_SECTIONS, emptyActuals, computeBudgetRows, filterBudgetForStaff, salesClosedByBudgetMonth, budgetYearTabs, latestPriorBudgetYear, copyBudgetLinesWithBlankActuals, templateBudgetLines } from "./budget-data.js";
 import { DEFAULT_ROCKS } from "./rocks-seed.js";
 import { TrafficBoardPage, LiveCashIndicator } from "./traffic-board.jsx";
 import { CommissionsPage } from "./commissions.jsx";
@@ -3506,13 +3506,19 @@ function budgetAuditTime(ts) {
 function BudgetPage({ currentUser, salesEntries, isEditor }) {
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
+  const yearRef = useRef(year);
+  yearRef.current = year;
   const [lines, setLines] = useState({});          // line_key -> { id, monthly_budget, actuals }
+  const [dbYears, setDbYears] = useState([]);
+  const [yearAuditCount, setYearAuditCount] = useState(null);
+  const [priorLineCount, setPriorLineCount] = useState(null);
   const [monthStatus, setMonthStatus] = useState({}); // month -> checked
   const [visibility, setVisibility] = useState({});   // line_key -> bool
   const [audit, setAudit] = useState([]);
   const [loading, setLoading] = useState(true);
   const [setupNeeded, setSetupNeeded] = useState(false);
   const [seeding, setSeeding] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
   const [showAudit, setShowAudit] = useState(false);
   const [editing, setEditing] = useState(null);     // `${key}:${month}` or `${key}:budget`
   const [editVal, setEditVal] = useState("");
@@ -3523,14 +3529,18 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
   const [hasHidden, setHasHidden] = useState(true);   // budget_lines.hidden column present?
   const [hasCustom, setHasCustom] = useState(true);   // budget_lines.is_custom/label/section present?
 
-  async function loadAll() {
+  async function loadAll(forYear = year) {
     setLoading(true);
-    const [lnRes, msRes, visRes, audRes] = await Promise.all([
-      supabase.from("budget_lines").select("*").eq("year", year),
-      supabase.from("budget_month_status").select("*").eq("year", year),
+    const [lnRes, msRes, visRes, audRes, yearsRes, yearAuditRes, priorRes] = await Promise.all([
+      supabase.from("budget_lines").select("*").eq("year", forYear),
+      supabase.from("budget_month_status").select("*").eq("year", forYear),
       supabase.from("budget_line_visibility").select("*"),
       supabase.from("budget_audit").select("*").order("created_at", { ascending: false }).limit(150),
+      supabase.from("budget_lines").select("year").order("year", { ascending: false }).limit(5000),
+      supabase.from("budget_audit").select("id", { count: "exact", head: true }).eq("year", forYear),
+      supabase.from("budget_lines").select("id", { count: "exact", head: true }).eq("year", forYear - 1),
     ]);
+    if (yearRef.current !== forYear) return null;
     if (lnRes.error && /does not exist|schema cache|relation/i.test(lnRes.error.message || "")) {
       setSetupNeeded(true); setLoading(false); return null;
     }
@@ -3541,37 +3551,66 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
       supabase.from("budget_lines").select("hidden").limit(1),
       supabase.from("budget_lines").select("is_custom").limit(1),
     ]);
-    setHasHidden(!hidProbe.error);
-    setHasCustom(!cusProbe.error);
+    if (yearRef.current !== forYear) return null;
+    const hiddenOk = !hidProbe.error;
+    const customOk = !cusProbe.error;
+    setHasHidden(hiddenOk);
+    setHasCustom(customOk);
     const map = {};
     for (const row of lnRes.data || []) map[row.line_key] = { id: row.id, monthly_budget: Number(row.monthly_budget), actuals: row.actuals || {}, hidden: !!row.hidden, is_custom: !!row.is_custom, label: row.label, section: row.section };
     const ms = {};
     for (const row of msRes.data || []) ms[row.month] = row.checked;
     const vis = {};
     for (const row of visRes.data || []) vis[row.line_key] = row.staff_visible;
+    if (!yearsRes.error) setDbYears([...new Set((yearsRes.data || []).map(r => Number(r.year)))]);
+    setYearAuditCount(yearAuditRes.error || yearAuditRes.count == null ? null : yearAuditRes.count);
+    setPriorLineCount(priorRes.error || priorRes.count == null ? null : priorRes.count);
     setMonthStatus(ms); setVisibility(vis); setAudit(audRes.data || []);
     setLines(map); setLoading(false);
-    return map;
+    return { map, hasHidden: hiddenOk, hasCustom: customOk };
   }
 
-  async function seedFromStructure() {
+  // Empty year: copy the latest earlier year's lines and monthly budgets with
+  // blank actuals. Never write the template's placeholder actuals. If nothing
+  // earlier exists, seed the template structure at zero actuals.
+  async function rowsForNewYear(targetYear, flags) {
+    const { data: yearRows, error } = await supabase
+      .from("budget_lines")
+      .select("year")
+      .lt("year", targetYear)
+      .order("year", { ascending: false })
+      .limit(1000);
+    const priorYear = error ? null : latestPriorBudgetYear((yearRows || []).map(r => r.year), targetYear);
+    if (priorYear != null) {
+      const { data, error: lineErr } = await supabase.from("budget_lines").select("*").eq("year", priorYear);
+      if (!lineErr && data?.length) return copyBudgetLinesWithBlankActuals(data, targetYear, flags);
+    }
+    return templateBudgetLines(targetYear, flags);
+  }
+
+  async function seedEmptyYear(forYear, flags) {
+    if (yearRef.current !== forYear) return;
     setSeeding(true);
-    const rows = BUDGET_STRUCTURE.filter(r => r.kind === "input").map(r => {
-      const actuals = {};
-      BUDGET_MONTHS.forEach((m, i) => { actuals[m] = r.actuals?.[i] ?? 0; });
-      return { year, line_key: r.key, monthly_budget: r.budget || 0, actuals };
-    });
-    await supabase.from("budget_lines").upsert(rows, { onConflict: "year,line_key" });
-    setSeeding(false);
-    await loadAll();
+    try {
+      const rows = await rowsForNewYear(forYear, flags);
+      if (yearRef.current !== forYear) return;
+      const { error } = await supabase.from("budget_lines").upsert(rows, { onConflict: "year,line_key" });
+      if (error) console.error("[budget seed]", error);
+    } finally {
+      if (yearRef.current === forYear) setSeeding(false);
+    }
+    if (yearRef.current !== forYear) return;
+    await loadAll(forYear);
   }
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const map = await loadAll();
-      if (cancelled || !map) return;
-      if (Object.keys(map).length === 0 && isEditor) await seedFromStructure();
+      const loaded = await loadAll(year);
+      if (cancelled || !loaded) return;
+      if (Object.keys(loaded.map).length === 0 && isEditor) {
+        await seedEmptyYear(year, { includeHidden: loaded.hasHidden, includeCustom: loaded.hasCustom });
+      }
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3597,9 +3636,45 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
       if (/row-level security/i.test(error.message || "")) {
         alert("Audit trail isn't recording yet. Run this once in Supabase → SQL Editor:\n\nalter table budget_audit disable row level security;");
       }
-      return;
+      return false;
     }
     if (data) setAudit(prev => [...data, ...prev]);
+    return true;
+  }
+
+  // Replace this year with a blank-actuals copy of the previous calendar year.
+  // Deletes this year's lines and month checks first, then writes one audit row.
+  async function setupYearFromPrior() {
+    if (settingUp || !isEditor) return;
+    const prior = year - 1;
+    const flags = { includeHidden: hasHidden, includeCustom: hasCustom };
+    const { data: source, error: sourceErr } = await supabase.from("budget_lines").select("*").eq("year", prior);
+    if (sourceErr) { alert("Could not read " + prior + ": " + sourceErr.message); return; }
+    if (!source?.length) { alert(prior + " has no budget lines to copy."); return; }
+    const copied = copyBudgetLinesWithBlankActuals(source, year, flags);
+    const history = yearAuditCount > 0
+      ? `${year} already has ${yearAuditCount} recorded edit${yearAuditCount === 1 ? "" : "s"}. Continuing will DELETE every ${year} budget line and month check.\n\n`
+      : "";
+    const ok = window.confirm(
+      `Set up ${year} from ${prior}?\n\n${history}This deletes every ${year} budget line and month check, then copies ${copied.length} lines from ${prior}.\n\nMonthly budgets, names, sections, and hidden flags are copied. All actuals start blank. No months are checked. ${prior} is not changed.`
+    );
+    if (!ok || yearRef.current !== year) return;
+    setSettingUp(true);
+    const forYear = year;
+    const monthDel = await supabase.from("budget_month_status").delete().eq("year", forYear);
+    if (monthDel.error) { setSettingUp(false); alert("Could not clear month checks: " + monthDel.error.message); return; }
+    const lineDel = await supabase.from("budget_lines").delete().eq("year", forYear);
+    if (lineDel.error) { setSettingUp(false); alert("Could not clear " + forYear + " lines: " + lineDel.error.message); return; }
+    let inserted = await supabase.from("budget_lines").insert(copied);
+    if (inserted.error) inserted = await supabase.from("budget_lines").insert(copied);
+    if (inserted.error) {
+      setSettingUp(false);
+      alert("Copy failed after the old " + forYear + " lines were removed: " + inserted.error.message + "\n\nReload the page, or run sql/2027-reset-from-2026.sql for 2027.");
+      return;
+    }
+    await logAudit([mkAudit("__year__", "year_setup", String(prior), `${copied.length} lines copied, actuals blank`)]);
+    setSettingUp(false);
+    if (yearRef.current === forYear) await loadAll(forYear);
   }
 
   function startEdit(key, which) {
@@ -3707,7 +3782,7 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
     XLSX.writeFile(wb, `SaltyBudget_${year}.xlsx`);
   }
 
-  if (loading || seeding) return <div style={{ padding: 40, textAlign: "center", color: "#9a8a7a" }}>{seeding ? "Setting up budget from your sheet…" : "Loading budget…"}</div>;
+  if (loading || seeding || settingUp) return <div style={{ padding: 40, textAlign: "center", color: "#9a8a7a" }}>{seeding || settingUp ? `Setting up ${year}…` : "Loading budget…"}</div>;
 
   if (setupNeeded) return (
     <div style={{ background: "#fff", borderRadius: 16, padding: "32px 24px", boxShadow: "0 2px 12px rgba(0,0,0,0.06)", maxWidth: 640 }}>
@@ -3726,9 +3801,15 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
     return "#fdeceb";                                // not checked — pink
   }
 
+  const yearTabs = budgetYearTabs(dbYears, now);
+  // Only a year with no audit row offers the reset, so a live year such as 2026
+  // cannot be replaced from the page. Repeating 2027 later is the SQL file.
+  const showSetupBanner = isEditor && yearAuditCount === 0 && priorLineCount > 0;
+  const setupLabel = `Set up ${year} from ${year - 1}`;
+
   return (
     <div>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 6 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 10 }}>
         <h2 style={{ fontSize: 22, fontWeight: 700, color: "#3a2a1a", margin: 0 }}>📒 SaltyORIGINS & Basics Budget {year}</h2>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           {isEditor && hasCustom && (
@@ -3747,11 +3828,33 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
             style={{ display: "flex", alignItems: "center", gap: 6, background: "#1e7a46", color: "#fff", border: "1px solid transparent", borderRadius: 8, padding: "6px 10px", cursor: "pointer", fontSize: 13, fontFamily: "inherit", fontWeight: 600, lineHeight: "normal" }}>
             ⬇ Excel
           </button>
-          <select value={year} onChange={e => { setYear(Number(e.target.value)); setEditing(null); }} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #e0d5cc", fontSize: 13, fontFamily: "inherit", background: "#fff", cursor: "pointer" }}>
-            {[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map(y => <option key={y} value={y}>{y}</option>)}
-          </select>
         </div>
       </div>
+
+      <div role="tablist" aria-label="Budget year" style={{ display: "inline-flex", flexWrap: "wrap", gap: 4, background: "#fff", border: "1px solid #e0d5cc", borderRadius: 999, padding: 4, marginBottom: 14 }}>
+        {yearTabs.map(y => {
+          const active = y === year;
+          return (
+            <button key={y} type="button" role="tab" aria-selected={active} onClick={() => { setYear(y); setEditing(null); }}
+              style={{ border: "none", borderRadius: 999, padding: "6px 16px", background: active ? "#c4704a" : "transparent", color: active ? "#fff" : "#7a6a5a", fontWeight: active ? 700 : 500, fontSize: 14, fontFamily: "inherit", cursor: "pointer", lineHeight: "normal" }}>
+              {y}
+            </button>
+          );
+        })}
+      </div>
+
+      {showSetupBanner && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between", background: "#fff8ee", border: "1px solid #f0dcc0", borderRadius: 12, padding: "12px 14px", marginBottom: 14 }}>
+          <div style={{ fontSize: 13, color: "#6a5a48", lineHeight: 1.5, flex: "1 1 280px" }}>
+            <strong style={{ color: "#3a2a1a" }}>{year} has no edit history.</strong>{" "}
+            Replace it with the {year - 1} lines and monthly budgets. Actuals start blank, no months are checked, and {year - 1} is left as it is.
+          </div>
+          <button type="button" onClick={setupYearFromPrior}
+            style={{ background: "#c4704a", color: "#fff", border: "none", borderRadius: 8, padding: "8px 14px", cursor: "pointer", fontSize: 13, fontFamily: "inherit", fontWeight: 700, lineHeight: "normal" }}>
+            {setupLabel}
+          </button>
+        </div>
+      )}
 
       {isEditor && addOpen && (
         <div style={{ background: "#fff", borderRadius: 12, padding: "16px 18px", boxShadow: "0 2px 12px rgba(0,0,0,0.06)", margin: "8px 0 14px", display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
@@ -3905,6 +4008,7 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
                   <span style={{ fontWeight: 700, color: "#3a2a1a" }}>{a.user_name || "—"}</span>
                   <span style={{ color: "#7a6a5a" }}>
                     {a.field === "month_status" ? <>marked <strong>{a.month} {a.year}</strong> {a.new_value}</>
+                      : a.field === "year_setup" ? <>set up <strong>{a.year}</strong> from {a.old_value} · {a.new_value}</>
                       : a.field === "visibility" ? <>set <strong>{labelOf(a.line_key)}</strong> {a.new_value}</>
                       : a.field === "add_line" ? <>added line <strong>{a.new_value}</strong> under {a.old_value}</>
                       : a.field === "delete" ? <>removed <strong>{labelOf(a.line_key)}</strong></>
