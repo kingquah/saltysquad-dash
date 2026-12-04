@@ -1,7 +1,7 @@
 // Commission pool for King, Leon, Wilson, and Puteri.
 // Justin is not in the pool. Pure functions — the page and the tests both use these.
 
-import { BUDGET_MONTHS, budgetMonthKeyFromDate, computeBudgetRows, salesClosedByBudgetMonth } from "./budget-data.js";
+import { BUDGET_MONTHS, SG_GST_RATE, budgetMonthKeyFromDate, computeBudgetRows, gstByBudgetMonth, salesClosedByBudgetMonth } from "./budget-data.js";
 import { ENTITIES, money } from "./traffic-board-logic.js";
 
 export const QUALIFYING_NPBT = 100000;
@@ -248,9 +248,9 @@ function removeExcludedSales(entries, monthKey, excludedDeals) {
   return removed;
 }
 
-export function npbtForMonth(linesMap, salesEntries, year, monthKey) {
+export function npbtForMonth(linesMap, salesEntries, year, monthKey, deals, gstRate = SG_GST_RATE) {
   const salesByMonth = salesClosedByBudgetMonth(salesEntries, year);
-  const rows = computeBudgetRows(linesMap, salesByMonth, false);
+  const rows = computeBudgetRows(linesMap, salesByMonth, false, gstByBudgetMonth(deals, year, gstRate));
   const net = rows.find(r => r.key === "net_profit");
   const name = BUDGET_MONTHS[Number(String(monthKey).slice(5, 7)) - 1];
   return net && name ? Number(net.actuals[name]) || 0 : 0;
@@ -266,8 +266,9 @@ export function buildCommissionMonth({
   costs,
   exclusions,
   users,
+  gstRate = SG_GST_RATE,
 }) {
-  const npbt = npbtForMonth(linesMap, salesEntries, year, monthKey);
+  const npbt = npbtForMonth(linesMap, salesEntries, year, monthKey, deals, gstRate);
   const qualified = npbt >= QUALIFYING_NPBT;
   const grossPool = qualified ? money(npbt * POOL_RATE) : 0;
   const collectedBy = sumMap(collections);
