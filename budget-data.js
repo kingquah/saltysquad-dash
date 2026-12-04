@@ -21,15 +21,15 @@ export const BUDGET_STRUCTURE = [
   { kind: "group", label: "Revenue (Goal)" },
   { kind: "input", key: "total_sales", label: "Total Sales", sign: 1, autoActual: true,
     budget: 450000, actuals: [150000,300000,500000,500000,500000,500000,500000,500000,500000,500000,500000,510000] },
-  // Singapore (Saltycustoms) deals are entered GST-inclusive. The GST inside them is tax
-  // collected for IRAS, not revenue, so it comes straight back out. Auto-linked from the
-  // Traffic Board (SG deals x 9/109); no typed actuals.
-  { kind: "input", key: "gst_output", label: "Less: GST in SG sales (output tax)", sign: -1, autoActual: true, autoSource: "gst",
-    budget: 0, actuals: r(0) },
 
   { kind: "group", label: "COGS" },
   { kind: "input", key: "total_cogs", label: "Total COGS", sign: -1,
     budget: 0, actuals: [96000, ...Array(11).fill(310000)] },
+  // Singapore (Saltycustoms) deals are entered GST-inclusive. Shown under Total COGS.
+  // NPBT still deducts this line by key, so the position does not change the profit math.
+  // Auto-linked from the Traffic Board (SG deals x 9/109); no typed actuals.
+  { kind: "input", key: "gst_output", label: "Less: GST in SG sales", sign: -1, autoActual: true, autoSource: "gst",
+    budget: 0, actuals: r(0) },
 
   { kind: "group", label: "Salaries" },
   { kind: "input", key: "payroll_my",  label: "Payroll (Malaysia)",  sign: -1, budget: 45000, actuals: r(45000) },
