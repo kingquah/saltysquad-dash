@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, Fragment } from "react";
 import { supabase } from "./supabase";
-import { BUDGET_MONTHS, BUDGET_LABELS, BUDGET_ADDABLE_SECTIONS, emptyActuals, computeBudgetRows, filterBudgetForStaff, salesClosedByBudgetMonth, budgetYearTabs, latestPriorBudgetYear, copyBudgetLinesWithBlankActuals, templateBudgetLines } from "./budget-data.js";
+import { BUDGET_MONTHS, BUDGET_LABELS, BUDGET_ADDABLE_SECTIONS, emptyActuals, computeBudgetRows, filterBudgetForStaff, gstByBudgetMonth, salesClosedByBudgetMonth, budgetYearTabs, latestPriorBudgetYear, copyBudgetLinesWithBlankActuals, templateBudgetLines } from "./budget-data.js";
 import { DEFAULT_ROCKS } from "./rocks-seed.js";
 import { TrafficBoardPage, LiveCashIndicator } from "./traffic-board.jsx";
 import { CommissionsPage } from "./commissions.jsx";
@@ -3503,6 +3503,29 @@ function budgetAuditTime(ts) {
   return new Date(ts).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
+// Traffic Board deals for the GST line. Pages past Supabase's default row cap.
+async function fetchBudgetDeals(forYear) {
+  const pageSize = 1000;
+  const start = `${forYear}-01-01`;
+  const end = `${forYear + 1}-01-01`;
+  let from = 0;
+  const all = [];
+  for (;;) {
+    const { data, error } = await supabase
+      .from("traffic_deals")
+      .select("entity, amount_myr, deal_close_date")
+      .gte("deal_close_date", start)
+      .lt("deal_close_date", end)
+      .order("id", { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) return { data: [], error };
+    all.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+  return { data: all, error: null };
+}
+
 function BudgetPage({ currentUser, salesEntries, isEditor }) {
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
@@ -3515,6 +3538,8 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
   const [monthStatus, setMonthStatus] = useState({}); // month -> checked
   const [visibility, setVisibility] = useState({});   // line_key -> bool
   const [audit, setAudit] = useState([]);
+  const [sgDeals, setSgDeals] = useState([]);       // Traffic Board deals, for the GST line
+  const [gstLoadError, setGstLoadError] = useState("");
   const [loading, setLoading] = useState(true);
   const [setupNeeded, setSetupNeeded] = useState(false);
   const [seeding, setSeeding] = useState(false);
@@ -3531,7 +3556,7 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
 
   async function loadAll(forYear = year) {
     setLoading(true);
-    const [lnRes, msRes, visRes, audRes, yearsRes, yearAuditRes, priorRes] = await Promise.all([
+    const [lnRes, msRes, visRes, audRes, yearsRes, yearAuditRes, priorRes, dealRes] = await Promise.all([
       supabase.from("budget_lines").select("*").eq("year", forYear),
       supabase.from("budget_month_status").select("*").eq("year", forYear),
       supabase.from("budget_line_visibility").select("*"),
@@ -3539,6 +3564,7 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
       supabase.from("budget_lines").select("year").order("year", { ascending: false }).limit(5000),
       supabase.from("budget_audit").select("id", { count: "exact", head: true }).eq("year", forYear),
       supabase.from("budget_lines").select("id", { count: "exact", head: true }).eq("year", forYear - 1),
+      fetchBudgetDeals(forYear),
     ]);
     if (yearRef.current !== forYear) return null;
     if (lnRes.error && /does not exist|schema cache|relation/i.test(lnRes.error.message || "")) {
@@ -3566,6 +3592,8 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
     setYearAuditCount(yearAuditRes.error || yearAuditRes.count == null ? null : yearAuditRes.count);
     setPriorLineCount(priorRes.error || priorRes.count == null ? null : priorRes.count);
     setMonthStatus(ms); setVisibility(vis); setAudit(audRes.data || []);
+    setSgDeals(dealRes.error ? [] : (dealRes.data || []));
+    setGstLoadError(dealRes.error ? "The GST line could not be read from the Traffic Board, so it is showing as zero. Reload the page before using this profit figure." : "");
     setLines(map); setLoading(false);
     return { map, hasHidden: hiddenOk, hasCustom: customOk };
   }
@@ -3619,7 +3647,10 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
   // Total Sales actuals auto-linked from Scoreboard "Sales Closed".
   const salesByMonth = useMemo(() => salesClosedByBudgetMonth(salesEntries, year), [salesEntries, year]);
 
-  const rows = computeBudgetRows(lines, salesByMonth, isEditor && showArchived);
+  // GST inside Singapore deal amounts, from the Traffic Board (SG deals x 9/109).
+  const gstByMonth = useMemo(() => gstByBudgetMonth(sgDeals, year), [sgDeals, year]);
+
+  const rows = computeBudgetRows(lines, salesByMonth, isEditor && showArchived, gstByMonth);
   const visibleRows = isEditor ? rows : filterBudgetForStaff(rows, visibility);
   const net = rows.find(r => r.key === "net_profit") || { total: 0, budget: 0 };
   const archivedCount = Object.values(lines).filter(l => l.hidden).length;
@@ -3878,6 +3909,11 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
         Monthly Budgeted target vs actuals per month, with live Net Profit (RM).{" "}
         Click any cell to edit · click a month header to mark it checked/good · 🗑 remove a line · ➕ add a line.
       </p>
+      {gstLoadError && (
+        <div style={{ background: "#fdeceb", border: "1px solid #f3c9c6", borderRadius: 10, padding: "10px 14px", marginBottom: 16, fontSize: 12.5, color: "#8a3a32" }}>
+          {gstLoadError}
+        </div>
+      )}
       {isEditor && (!hasHidden || !hasCustom) && (
         <div style={{ background: "#fff8ee", border: "1px solid #f0dcc0", borderRadius: 10, padding: "10px 14px", marginBottom: 16, fontSize: 12.5, color: "#8a6a3a" }}>
           ⚙️ To enable {[!hasHidden && "remove/restore", !hasCustom && "add custom lines"].filter(Boolean).join(" and ")}, run this once in Supabase → SQL Editor:
@@ -3937,7 +3973,7 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
               return (
                 <tr key={row.key} style={{ background: row.archived ? "#f4f1ee" : rowBg, borderTop: emph ? "1px solid #eadfd5" : "1px solid #f6f1ec", opacity: row.archived ? 0.6 : 1 }}>
                   <td style={{ ...stickyLabel({ background: row.archived ? "#f4f1ee" : rowBg }), padding: cellPad, color: emph ? "#3a2a1a" : "#5a4a3a", fontWeight: emph ? 700 : 400 }}>
-                    {isEditor && row.key && !isComputed && !row.archived && hasHidden && (
+                    {isEditor && row.key && !isComputed && !row.archived && hasHidden && row.autoSource !== "gst" && (
                       <button title="Remove this line (excluded from totals; restorable)" onClick={() => deleteLine(row.key, row.label)}
                         style={{ marginRight: 6, border: "none", background: "transparent", cursor: "pointer", fontSize: 12, opacity: 0.55 }}>🗑</button>
                     )}
@@ -3947,7 +3983,7 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
                     )}
                     <span style={{ textDecoration: row.archived ? "line-through" : "none" }}>{row.label}</span>
                     {row.custom && <span title="Custom line" style={{ marginLeft: 5, fontSize: 10, color: "#c4704a", background: "#fde8d8", padding: "1px 5px", borderRadius: 99 }}>custom</span>}
-                    {row.autoActual && <span title="Actuals auto-linked from Scoreboard Sales Closed" style={{ marginLeft: 5, color: "#c4704a" }}>🔗</span>}
+                    {row.autoActual && <span title={row.autoSource === "gst" ? "Auto-calculated: 9/109 of Singapore deal amounts on the Traffic Board" : "Actuals auto-linked from Scoreboard Sales Closed"} style={{ marginLeft: 5, color: "#c4704a" }}>🔗</span>}
                   </td>
 
                   {/* Budget */}
@@ -3990,7 +4026,7 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
         <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 12, height: 12, background: "#eafaf1", border: "1px solid #bfe9cf", borderRadius: 3 }} /> Month checked & good</span>
         <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 12, height: 12, background: "#fdeceb", border: "1px solid #f3c9c6", borderRadius: 3 }} /> Month not checked</span>
         <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 12, height: 12, background: "#fdf6e3", border: "1px solid #ecd9a8", borderRadius: 3 }} /> Monthly budgeted</span>
-        {isEditor && <span>🔗 auto-linked from Scoreboard</span>}
+        {isEditor && <span>🔗 auto-calculated — Total Sales from the Scoreboard, GST from Singapore deals (9/109)</span>}
       </div>
 
       {/* AUDIT TRAIL */}

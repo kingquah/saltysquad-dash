@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { computeBudgetRows, gstByBudgetMonth, gstInside } from "./budget-data.js";
 import {
   JULY_2026_DECISION,
   allocateCents,
@@ -8,6 +9,7 @@ import {
   buildCommissionYear,
   composeCommissionMonth,
   ensureJulySeed,
+  npbtForMonth,
   entitySplit,
   julyApprovedBatch,
   personKeyForUser,
@@ -118,6 +120,8 @@ function julyInput(overrides = {}) {
     exclusions: [{ month_key: "2026-07", aca_id: "S00359", active: true }],
     users: USERS,
     batches: [julyApprovedBatch()],
+    // King approved July on the GST-inclusive Budget. gstRate 0 reproduces that basis.
+    gstRate: 0,
     ...overrides,
   };
 }
@@ -324,4 +328,43 @@ test("year builder returns twelve months", () => {
   assert.equal(year.months.length, 12);
   assert.equal(year.months[6].monthKey, "2026-07");
   assert.equal(year.months[6].pool, 11130.81);
+});
+
+test("GST inside Singapore deals comes off NPBT; Malaysian deals carry none", () => {
+  const input = julyInput({ gstRate: 0.09 });
+  const withCalc = buildCommissionMonth({ ...input, monthKey: "2026-07" });
+  const withoutCalc = buildCommissionMonth({ ...julyInput(), monthKey: "2026-07" });
+  const gst = gstInside(237225.8); // only the SG deal in the July fixture
+  assert.equal(gst, 19587.45);
+  assert.ok(Math.abs((withoutCalc.npbt - withCalc.npbt) - gst) < 0.02, `drop ${withoutCalc.npbt - withCalc.npbt}`);
+  const withGst = composeCommissionMonth(withCalc, input.batches);
+  const without = composeCommissionMonth(withoutCalc, input.batches);
+  assert.equal(withGst.qualified, true);
+  assert.equal(withGst.useDecision, false);
+  assert.equal(without.useDecision, true);
+  assert.ok(withGst.pool < without.pool);
+});
+
+test("GST line is auto-linked, not typed, and sits between sales and COGS", () => {
+  const deals = [
+    { entity: "saltycustoms_sg", amount_myr: 109, deal_close_date: "2026-03-05" },
+    { entity: "saltycustoms_sg", amount_myr: 218, deal_close_date: "2026-03-31" },
+    { entity: "saltyskins_my", amount_myr: 1000, deal_close_date: "2026-03-10" },
+    { entity: "saltycustoms_sg", amount_myr: 109, deal_close_date: "2025-12-31" },
+    // Each RM1.03 rounds GST up to 9 cents; summing first would round to 17 cents.
+    { entity: "saltycustoms_sg", amount_myr: 1.03, deal_close_date: "2026-01-02" },
+    { entity: "saltycustoms_sg", amount_myr: "1.03", deal_close_date: "2026-01-03" },
+  ];
+  const gst = gstByBudgetMonth(deals, 2026);
+  assert.deepEqual(gst, { Jan: 0.18, Mar: 27 });
+  const lines = { total_sales: { monthly_budget: 0, actuals: {}, hidden: false }, gst_output: { monthly_budget: 0, actuals: { Mar: 999 }, hidden: false } };
+  const rows = computeBudgetRows(lines, { Mar: 1000 }, false, gst);
+  const g = rows.find(r => r.key === "gst_output");
+  assert.equal(g.label, "Less: GST in SG sales (output tax)");
+  assert.equal(g.actuals.Mar, 27);            // stored 999 is ignored
+  assert.equal(g.actuals.Jan, 0.18);
+  assert.equal(rows.find(r => r.key === "net_profit").actuals.Mar, 973);
+  assert.equal(rows.indexOf(g), rows.findIndex(r => r.key === "total_sales") + 1);
+  // No deals passed: behaves exactly as before.
+  assert.equal(npbtForMonth({ total_sales: { monthly_budget: 0, actuals: {}, hidden: false } }, [{ amount: 500, entry_date: "2026-03-02" }], 2026, "2026-03"), 500);
 });

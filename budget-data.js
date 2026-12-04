@@ -21,6 +21,11 @@ export const BUDGET_STRUCTURE = [
   { kind: "group", label: "Revenue (Goal)" },
   { kind: "input", key: "total_sales", label: "Total Sales", sign: 1, autoActual: true,
     budget: 450000, actuals: [150000,300000,500000,500000,500000,500000,500000,500000,500000,500000,500000,510000] },
+  // Singapore (Saltycustoms) deals are entered GST-inclusive. The GST inside them is tax
+  // collected for IRAS, not revenue, so it comes straight back out. Auto-linked from the
+  // Traffic Board (SG deals x 9/109); no typed actuals.
+  { kind: "input", key: "gst_output", label: "Less: GST in SG sales (output tax)", sign: -1, autoActual: true, autoSource: "gst",
+    budget: 0, actuals: r(0) },
 
   { kind: "group", label: "COGS" },
   { kind: "input", key: "total_cogs", label: "Total COGS", sign: -1,
@@ -114,7 +119,7 @@ export const BUDGET_STRUCTURE = [
 
   { kind: "net", key: "net_profit", label: "Net Profit Before Tax",
     income: ["total_sales"],
-    deduct: ["total_cogs","total_opex","depreciation","total_loans","cp204"] },
+    deduct: ["gst_output","total_cogs","total_opex","depreciation","total_loans","cp204"] },
   { kind: "npm", key: "npm", label: "Net Profit Margin %", net: "net_profit", base: "total_sales" },
 ];
 
@@ -153,6 +158,46 @@ export function salesClosedByBudgetMonth(entries, year) {
     const k = BUDGET_MONTHS[d.getMonth()];
     m[k] = (m[k] || 0) + Number(e.amount || 0);
   }
+  return m;
+}
+
+// Singapore GST rate and the entity whose deal amounts include it. Malaysian
+// (saltyskins_my) deals carry no tax in Odoo (160 of 160 orders matched at 0%).
+export const SG_GST_RATE = 0.09;
+export const SG_GST_ENTITY = "saltycustoms_sg";
+
+// Round a positive integer division half away from zero, in integer arithmetic.
+function roundDiv(numerator, denominator) {
+  const q = Math.floor(numerator / denominator);
+  const remainder = numerator - q * denominator;
+  return remainder * 2 >= denominator ? q + 1 : q;
+}
+
+// GST contained in a GST-inclusive amount, to the cent: amount x rate / (1 + rate).
+// The 9% case is amount x 9/109, rounded per deal so the monthly total matches
+// summing each invoice's output tax.
+export function gstInside(amount, rate = SG_GST_RATE) {
+  const cents = Math.round((Number(amount) || 0) * 100);
+  if (!(cents > 0) || !(rate > 0)) return 0;
+  if (rate === SG_GST_RATE) return roundDiv(cents * 9, 109) / 100;
+  return Math.round(cents * rate / (1 + rate)) / 100;
+}
+
+// GST (output tax) sitting inside Singapore deal amounts, by budget month.
+// Month = deal_close_date, the same month the Traffic Board uses.
+export function gstByBudgetMonth(deals, year, rate = SG_GST_RATE) {
+  const cents = {};
+  for (const d of deals || []) {
+    if (d.entity !== SG_GST_ENTITY) continue;
+    const date = String(d.deal_close_date || "");
+    if (Number(date.slice(0, 4)) !== year) continue;
+    const idx = Number(date.slice(5, 7)) - 1;
+    if (!(idx >= 0 && idx < 12)) continue;
+    const k = BUDGET_MONTHS[idx];
+    cents[k] = (cents[k] || 0) + Math.round(gstInside(d.amount_myr, rate) * 100);
+  }
+  const m = {};
+  for (const k of Object.keys(cents)) m[k] = cents[k] / 100;
   return m;
 }
 
@@ -200,8 +245,9 @@ export function buildMergedStructure(customLines) {
 
 // Resolve budget + 12 actuals + row total for every structure row (inputs from
 // the DB map; subtotals / net / npm computed live). salesByMonth overrides the
-// auto-linked Total Sales actuals.
-export function computeBudgetRows(linesMap, salesByMonth, showArchived) {
+// auto-linked Total Sales actuals. gstByMonth overrides the GST line. Passing
+// neither leaves stored actuals alone (zeros when the line has never been saved).
+export function computeBudgetRows(linesMap, salesByMonth, showArchived, gstByMonth) {
   const customLines = Object.entries(linesMap || {})
     .filter(([, v]) => v.is_custom)
     .map(([k, v]) => ({ line_key: k, label: v.label || k, section: v.section, hidden: v.hidden }));
@@ -215,7 +261,8 @@ export function computeBudgetRows(linesMap, salesByMonth, showArchived) {
     if (row.kind === "input") {
       const stored = (linesMap || {})[row.key] || {};
       const actuals = { ...emptyActuals(), ...(stored.actuals || {}) };
-      if (row.autoActual && salesByMonth) for (const m of BUDGET_MONTHS) actuals[m] = salesByMonth[m] || 0;
+      const auto = row.autoSource === "gst" ? gstByMonth : (row.autoActual ? salesByMonth : null);
+      if (auto) for (const m of BUDGET_MONTHS) actuals[m] = auto[m] || 0;
       const total = BUDGET_MONTHS.reduce((a, m) => a + (Number(actuals[m]) || 0), 0);
       const r = { budget: Number(stored.monthly_budget) || 0, actuals, total };
       if (stored.hidden) {
