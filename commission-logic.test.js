@@ -345,7 +345,7 @@ test("GST inside Singapore deals comes off NPBT; Malaysian deals carry none", ()
   assert.ok(withGst.pool < without.pool);
 });
 
-test("GST line is auto-linked, not typed, and sits between sales and COGS", () => {
+test("GST line is auto-linked, not typed, and sits directly under Total COGS", () => {
   const deals = [
     { entity: "saltycustoms_sg", amount_myr: 109, deal_close_date: "2026-03-05" },
     { entity: "saltycustoms_sg", amount_myr: 218, deal_close_date: "2026-03-31" },
@@ -360,11 +360,12 @@ test("GST line is auto-linked, not typed, and sits between sales and COGS", () =
   const lines = { total_sales: { monthly_budget: 0, actuals: {}, hidden: false }, gst_output: { monthly_budget: 0, actuals: { Mar: 999 }, hidden: false } };
   const rows = computeBudgetRows(lines, { Mar: 1000 }, false, gst);
   const g = rows.find(r => r.key === "gst_output");
-  assert.equal(g.label, "Less: GST in SG sales (output tax)");
+  assert.equal(g.label, "Less: GST in SG sales");
   assert.equal(g.actuals.Mar, 27);            // stored 999 is ignored
   assert.equal(g.actuals.Jan, 0.18);
   assert.equal(rows.find(r => r.key === "net_profit").actuals.Mar, 973);
-  assert.equal(rows.indexOf(g), rows.findIndex(r => r.key === "total_sales") + 1);
+  assert.equal(rows.indexOf(g), rows.findIndex(r => r.key === "total_cogs") + 1);
+  assert.ok(rows.findIndex(r => r.key === "total_cogs") > rows.findIndex(r => r.key === "total_sales"));
   // No deals passed: behaves exactly as before.
   assert.equal(npbtForMonth({ total_sales: { monthly_budget: 0, actuals: {}, hidden: false } }, [{ amount: 500, entry_date: "2026-03-02" }], 2026, "2026-03"), 500);
 });
