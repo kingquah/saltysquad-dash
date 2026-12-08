@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, Fragment } from "react";
 import { supabase } from "./supabase";
-import { BUDGET_MONTHS, BUDGET_LABELS, BUDGET_ADDABLE_SECTIONS, emptyActuals, computeBudgetRows, filterBudgetForStaff, gstByBudgetMonth, salesClosedByBudgetMonth, budgetYearTabs, latestPriorBudgetYear, copyBudgetLinesWithBlankActuals, templateBudgetLines } from "./budget-data.js";
+import { BUDGET_MONTHS, BUDGET_ADDABLE_SECTIONS, emptyActuals, budgetDisplayLabel, computeBudgetRows, filterBudgetForStaff, gstByBudgetMonth, salesClosedByBudgetMonth, budgetYearTabs, latestPriorBudgetYear, copyBudgetLinesWithBlankActuals, templateBudgetLines } from "./budget-data.js";
 import { DEFAULT_ROCKS } from "./rocks-seed.js";
 import { TrafficBoardPage, LiveCashIndicator } from "./traffic-board.jsx";
 import { CommissionsPage } from "./commissions.jsx";
@@ -3654,7 +3654,7 @@ function BudgetPage({ currentUser, salesEntries, isEditor }) {
   const visibleRows = isEditor ? rows : filterBudgetForStaff(rows, visibility);
   const net = rows.find(r => r.key === "net_profit") || { total: 0, budget: 0 };
   const archivedCount = Object.values(lines).filter(l => l.hidden).length;
-  const labelOf = key => BUDGET_LABELS[key] || lines[key]?.label || key;
+  const labelOf = key => budgetDisplayLabel(key, lines[key]?.label);
 
   function mkAudit(line_key, field, oldV, newV, month = null) {
     return { line_key, field, year, month, old_value: String(oldV), new_value: String(newV), user_id: currentUser.id, user_name: currentUser.name };
