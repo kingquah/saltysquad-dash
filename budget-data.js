@@ -49,10 +49,8 @@ export const BUDGET_STRUCTURE = [
   { kind: "input", key: "maintenance",  label: "Maintenance Service Charge", sign: -1, budget: 0, actuals: r(0) },
   { kind: "input", key: "delivery",     label: "Delivery/Transport Charges (Grab + courier)", sign: -1, budget: 100, actuals: r(100) },
   { kind: "input", key: "samples",      label: "Samples Purchase",        sign: -1, budget: 500,  actuals: r(500) },
-  { kind: "input", key: "company_trip", label: "Company Trip, Overseas Trip, Culture", sign: -1, budget: 1000, actuals: r(1000) },
   { kind: "input", key: "sponsorships", label: "Sponsorships & Others",   sign: -1, budget: 500,  actuals: r(500) },
   { kind: "input", key: "team_bonus",   label: "Team Bonus",              sign: -1, budget: 0,    actuals: rDec(0, 40000) },
-  { kind: "input", key: "entertainment",label: "Entertainment",           sign: -1, budget: 2000, actuals: r(2000) },
 
   { kind: "sub", label: "Utilities" },
   { kind: "input", key: "util_electric", label: "Electricity",            sign: -1, budget: 450,    actuals: r(450) },
@@ -74,13 +72,19 @@ export const BUDGET_STRUCTURE = [
   { kind: "input", key: "filing",          label: "Filing Fee",             sign: -1, budget: 60,   actuals: r(60) },
   { kind: "input", key: "tax_agent",       label: "Tax Agent Fee",          sign: -1, budget: 200,  actuals: r(200) },
   { kind: "input", key: "audit",           label: "Audit Fee",              sign: -1, budget: 10000, actuals: rDec(500, 4500) },
-  { kind: "input", key: "stripe",          label: "Stripe Fee for Singapore", sign: -1, budget: 500,  actuals: r(500) },
   { kind: "input", key: "digital_mkt",     label: "Digital Marketing",      sign: -1, budget: 40000, actuals: r(3300) },
-  { kind: "input", key: "ads_spend",       label: "Ads Spend",              sign: -1, budget: 4000, actuals: r(4000) },
-  { kind: "input", key: "mkt_materials",   label: "Marketing Materials",    sign: -1, budget: 1500, actuals: r(1500) },
   { kind: "input", key: "tech_dev",        label: "Tech & Developer Team",  sign: -1, budget: 0,    actuals: r(0) },
   { kind: "input", key: "cleaning",        label: "Cleaning Service (Jasin)", sign: -1, budget: 200, actuals: r(200) },
-  { kind: "input", key: "misc_prof",       label: "Miscellaneous (spending, helpers, subs, etc)", sign: -1, budget: 0, actuals: r(0) },
+
+  { kind: "sub", label: "Variable expenses" },
+  // Stripe fee (MY) is the existing custom line; it is pinned immediately before Stripe fee (SG).
+  { kind: "input", key: "stripe",          label: "Stripe fee (SG)",        sign: -1, budget: 500,  actuals: r(500) },
+  { kind: "input", key: "ads_spend",       label: "Ad spend",               sign: -1, budget: 4000, actuals: r(4000) },
+  { kind: "input", key: "mkt_materials",   label: "Marketing material",     sign: -1, budget: 1500, actuals: r(1500) },
+  { kind: "input", key: "entertainment",   label: "Entertainment",          sign: -1, budget: 2000, actuals: r(2000) },
+  { kind: "input", key: "company_trip",    label: "Company trip",           sign: -1, budget: 1000, actuals: r(1000) },
+  { kind: "input", key: "overseas_travel", label: "Overseas business travel", sign: -1, budget: 0,  actuals: r(0) },
+  { kind: "input", key: "misc_prof",       label: "Miscellaneous",          sign: -1, budget: 0,    actuals: r(0) },
 
   { kind: "sub", label: "Subscriptions" },
   { kind: "input", key: "sub_google",   label: "Google Workspace",        sign: -1, budget: 800, actuals: r(800) },
@@ -97,8 +101,9 @@ export const BUDGET_STRUCTURE = [
   { kind: "input", key: "veh_service",   label: "Car Service",             sign: -1, budget: 200,  actuals: r(200) },
 
   { kind: "subtotal", key: "total_expenses", label: "Total Expenses",
-    members: ["rental","sinking_fund","maintenance","delivery","samples","company_trip","sponsorships","team_bonus","entertainment",
-              "fin_perfectaim","fin_sg","secretary","cosec_sg","filing","tax_agent","audit","stripe","digital_mkt","ads_spend","mkt_materials","tech_dev","cleaning","misc_prof",
+    members: ["rental","sinking_fund","maintenance","delivery","samples","sponsorships","team_bonus",
+              "fin_perfectaim","fin_sg","secretary","cosec_sg","filing","tax_agent","audit","digital_mkt","tech_dev","cleaning",
+              "stripe","ads_spend","mkt_materials","entertainment","company_trip","overseas_travel","misc_prof",
               "sub_google","sub_chatgpt","sub_octopus","sub_canva","sub_other","sub_hosting","sub_systeme","sub_misc",
               "util_electric","util_water","util_internet","util_phone",
               "off_stationery","off_pantry","off_it","off_furniture",
@@ -131,6 +136,7 @@ export const BUDGET_ADDABLE_SECTIONS = [
   { label: "Utilities",                     subtotal: "total_expenses" },
   { label: "Office Supplies",               subtotal: "total_expenses" },
   { label: "Professional Services",         subtotal: "total_expenses" },
+  { label: "Variable expenses",             subtotal: "total_expenses" },
   { label: "Subscriptions",                 subtotal: "total_expenses" },
   { label: "Vehicle Upkeep & Maintenance",  subtotal: "total_expenses" },
   { label: "Loans",                         subtotal: "total_loans" },
@@ -210,19 +216,30 @@ export function budgetMonthKeyFromDate(entryDate) {
 }
 
 // Custom lines normally render at the end of their section. To pin one directly
-// after a specific built-in line instead, map its line_key -> the static key it
-// should follow. (No reorder UI exists, so placement lives here.)
+// before or after a built-in line, map its line_key here. (No reorder UI exists.)
 const CUSTOM_LINE_ANCHOR = {
-  "custom_1783655968860_931": "stripe", // "Stripe Fees for Malaysia" sits right below "Stripe Fee for Singapore"
+  // Saved Malaysia Stripe fees, shown as the first Variable expenses line.
+  "custom_1783655968860_931": { before: "stripe" },
 };
 
+// Display names for saved custom lines. The database label is left as entered.
+export const CUSTOM_DISPLAY_LABEL = {
+  "custom_1783655968860_931": "Stripe fee (MY)",
+};
+
+export function budgetDisplayLabel(key, storedLabel) {
+  return CUSTOM_DISPLAY_LABEL[key] || BUDGET_LABELS[key] || storedLabel || key;
+}
+
 export function buildMergedStructure(customLines) {
-  const mkCustom = c => ({ kind: "input", key: c.line_key, label: c.label, sign: -1, custom: true, section: c.section });
+  const mkCustom = c => ({ kind: "input", key: c.line_key, label: budgetDisplayLabel(c.line_key, c.label), sign: -1, custom: true, section: c.section });
   const bySection = {};
-  const anchored = {};
+  const beforeKey = {};
+  const afterKey = {};
   for (const c of customLines) {
-    const after = CUSTOM_LINE_ANCHOR[c.line_key];
-    if (after) (anchored[after] ||= []).push(c);
+    const place = CUSTOM_LINE_ANCHOR[c.line_key];
+    if (place?.before) (beforeKey[place.before] ||= []).push(c);
+    else if (place?.after) (afterKey[place.after] ||= []).push(c);
     else (bySection[c.section] ||= []).push(c);
   }
   const out = [];
@@ -236,8 +253,9 @@ export function buildMergedStructure(customLines) {
   for (const row of BUDGET_STRUCTURE) {
     if (row.kind === "group" || row.kind === "sub") { flush(); cur = row.label; out.push(row); continue; }
     if (row.kind === "subtotal" || row.kind === "net" || row.kind === "npm") { flush(); cur = null; out.push(row); continue; }
+    if (row.key && beforeKey[row.key]) { for (const c of beforeKey[row.key]) out.push(mkCustom(c)); }
     out.push(row);
-    if (row.key && anchored[row.key]) { for (const c of anchored[row.key]) out.push(mkCustom(c)); }
+    if (row.key && afterKey[row.key]) { for (const c of afterKey[row.key]) out.push(mkCustom(c)); }
   }
   flush();
   return out;

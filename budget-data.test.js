@@ -8,6 +8,9 @@ import {
   copyBudgetLinesWithBlankActuals,
   templateBudgetLines,
   emptyActuals,
+  buildMergedStructure,
+  computeBudgetRows,
+  budgetDisplayLabel,
 } from "./budget-data.js";
 
 test("year tabs keep stored years and add the next calendar year", () => {
@@ -103,4 +106,63 @@ test("template fallback uses monthly budgets and zero actuals, not sheet placeho
   assert.equal(salesLine.is_custom, false);
   assert.equal(salesLine.label, null);
   assert.equal(salesLine.section, null);
+});
+
+test("variable expenses sit between professional services and subscriptions", () => {
+  const rows = buildMergedStructure([
+    {
+      line_key: "custom_1783655968860_931",
+      label: "Stripe Fees for Malaysia",
+      section: "Professional Services",
+      hidden: false,
+    },
+    {
+      line_key: "custom_1782319348718_567",
+      label: "influencer marketing",
+      section: "Professional Services",
+      hidden: true,
+    },
+  ]);
+  const labels = rows.map(r => r.label);
+  const start = labels.indexOf("Variable expenses");
+  assert.deepEqual(labels.slice(start, start + 10), [
+    "Variable expenses",
+    "Stripe fee (MY)",
+    "Stripe fee (SG)",
+    "Ad spend",
+    "Marketing material",
+    "Entertainment",
+    "Company trip",
+    "Overseas business travel",
+    "Miscellaneous",
+    "Subscriptions",
+  ]);
+  assert.ok(labels.indexOf("Professional Services") < start);
+  assert.equal(labels.filter(l => l === "Entertainment").length, 1);
+  assert.equal(labels.includes("Stripe Fee for Singapore"), false);
+  assert.equal(labels.includes("Ads Spend"), false);
+  assert.equal(labels.includes("Company Trip, Overseas Trip, Culture"), false);
+  assert.equal(budgetDisplayLabel("custom_1783655968860_931", "Stripe Fees for Malaysia"), "Stripe fee (MY)");
+  // The other professional-services custom line still ends that section, not Variable expenses.
+  const cleaning = labels.indexOf("Cleaning Service (Jasin)");
+  assert.ok(labels.indexOf("influencer marketing") > cleaning);
+  assert.ok(labels.indexOf("influencer marketing") < start);
+
+  const expenses = BUDGET_STRUCTURE.find(r => r.key === "total_expenses");
+  for (const key of ["stripe", "ads_spend", "mkt_materials", "entertainment", "company_trip", "overseas_travel", "misc_prof"]) {
+    assert.ok(expenses.members.includes(key), key);
+  }
+
+  const lines = {
+    total_sales: { monthly_budget: 0, actuals: { Jul: 0 }, hidden: false },
+    entertainment: { monthly_budget: 2000, actuals: { Jul: 773, Oct: 995.15 }, hidden: false },
+    stripe: { monthly_budget: 500, actuals: { Jul: 2500, Oct: 1379.97 }, hidden: false },
+    "custom_1783655968860_931": { monthly_budget: 0, actuals: { Jul: 0, Oct: 0 }, hidden: false, is_custom: true, label: "Stripe Fees for Malaysia", section: "Professional Services" },
+  };
+  const withNew = computeBudgetRows(lines, { Jul: 1000, Oct: 1000 }, false, { Jul: 0, Oct: 0 });
+  const net = withNew.find(r => r.key === "net_profit");
+  assert.equal(net.actuals.Jul, 1000 - 773 - 2500);
+  assert.equal(net.actuals.Oct, 1000 - 995.15 - 1379.97);
+  assert.equal(withNew.find(r => r.key === "overseas_travel").actuals.Jul, 0);
+  assert.equal(withNew.find(r => r.key === "total_expenses").actuals.Jul, 773 + 2500);
 });
